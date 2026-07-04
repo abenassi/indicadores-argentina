@@ -27,6 +27,52 @@
     </style>
     <!-- Custom styles for this template -->
     <link href="https://getbootstrap.com/docs/4.3/examples/dashboard/dashboard.css" rel="stylesheet">
+
+    <!-- Autenticación con Google -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <script src="auth-config.js"></script>
+    <style>
+    /* Mientras el usuario no esté autorizado, ocultamos todo el tablero */
+    body.locked .app-content { display: none !important; }
+    body.locked { overflow: hidden; }
+
+    #auth-gate {
+        position: fixed;
+        inset: 0;
+        z-index: 2000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #1b1e21;
+        color: #fff;
+        font-family: roboto, "Segoe UI", sans-serif;
+    }
+    body:not(.locked) #auth-gate { display: none; }
+    #auth-gate .gate-card {
+        max-width: 420px;
+        width: 90%;
+        text-align: center;
+        padding: 40px 32px;
+        background: #24282c;
+        border-radius: 12px;
+        box-shadow: 0 10px 40px rgba(0,0,0,.5);
+    }
+    #auth-gate h1 { font-size: 1.5rem; margin-bottom: 8px; }
+    #auth-gate p { color: #b7bdc4; font-size: .95rem; margin-bottom: 24px; }
+    #auth-signin { display: flex; justify-content: center; min-height: 44px; }
+    #auth-error {
+        margin-top: 18px;
+        color: #ff6b6b;
+        font-size: .9rem;
+        min-height: 1.2em;
+    }
+    #auth-config-warning {
+        margin-top: 18px;
+        color: #F9A822;
+        font-size: .85rem;
+        display: none;
+    }
+    </style>
 </head>
 <style>
 .row {
@@ -59,7 +105,22 @@ body {
 }
 </style>
 
-<body>
+<body class="locked">
+    <!-- Pantalla de login: se muestra hasta que el usuario esté autorizado -->
+    <div id="auth-gate">
+        <div class="gate-card">
+            <h1>Indicadores Argentina</h1>
+            <p>Acceso restringido. Ingresá con tu cuenta de Google autorizada.</p>
+            <div id="auth-signin"></div>
+            <div id="auth-error"></div>
+            <div id="auth-config-warning">
+                ⚠️ Falta configurar el <code>CLIENT_ID</code> de Google en
+                <code>auth-config.js</code>.
+            </div>
+        </div>
+    </div>
+
+    <div class="app-content">
     <nav class="navbar navbar-dark fixed-top bg-dark flex-md-nowrap p-0 shadow">
         <a class="navbar-brand col-sm-3 col-md-2 mr-0" href="#">Dashboard Series de Tiempo</a>
         <ul class="navbar-nav px-3">
@@ -149,8 +210,10 @@ body {
             </main>
             </div>
         </div>
+        </div><!-- /.app-content -->
         <script>
-        window.onload = function() {
+        // El tablero se dibuja recién cuando el usuario quedó autorizado.
+        function initDashboard() {
             // COLORES SUGERIDOS "#0072BB","#2E7D33","#C62828","#F9A822","#6A1B99", "#EC407A","#C2185B","#6A1B99","#039BE5","#6EA100"
             // componentes de series de tiempo
 
@@ -327,6 +390,88 @@ body {
 
         }
         </script>
+
+        <!-- Lógica de autenticación con Google Identity Services -->
+        <script>
+        (function() {
+            var cfg = window.AUTH_CONFIG || {};
+            var allowed = (cfg.ALLOWED_EMAILS || []).map(function(e) {
+                return String(e).trim().toLowerCase();
+            });
+
+            // Decodifica el payload de un JWT (id_token) sin verificar la firma.
+            // Suficiente para leer el email en esta barrera del lado del cliente.
+            function decodeJwtPayload(token) {
+                try {
+                    var base64Url = token.split('.')[1];
+                    var base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+                    var json = decodeURIComponent(atob(base64).split('').map(function(c) {
+                        return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+                    }).join(''));
+                    return JSON.parse(json);
+                } catch (e) {
+                    return null;
+                }
+            }
+
+            function showError(msg) {
+                var el = document.getElementById('auth-error');
+                if (el) el.textContent = msg;
+            }
+
+            // Callback que recibe la credencial de Google.
+            window.handleCredentialResponse = function(response) {
+                var payload = decodeJwtPayload(response.credential);
+                if (!payload) {
+                    showError('No se pudo leer la credencial. Probá de nuevo.');
+                    return;
+                }
+                var email = String(payload.email || '').toLowerCase();
+                var verified = payload.email_verified === true || payload.email_verified === 'true';
+
+                if (verified && allowed.indexOf(email) !== -1) {
+                    // Autorizado: mostramos el tablero y lo inicializamos.
+                    document.body.classList.remove('locked');
+                    if (typeof initDashboard === 'function') initDashboard();
+                } else {
+                    showError('La cuenta ' + (email || '(desconocida)') +
+                        ' no está autorizada para ver este tablero.');
+                }
+            };
+
+            function renderSignIn() {
+                var badClientId = !cfg.CLIENT_ID ||
+                    cfg.CLIENT_ID.indexOf('PEGA_TU_CLIENT_ID') !== -1;
+                if (badClientId) {
+                    var warn = document.getElementById('auth-config-warning');
+                    if (warn) warn.style.display = 'block';
+                    return;
+                }
+                if (!window.google || !google.accounts || !google.accounts.id) {
+                    // La librería de Google todavía no cargó; reintentamos.
+                    setTimeout(renderSignIn, 200);
+                    return;
+                }
+                google.accounts.id.initialize({
+                    client_id: cfg.CLIENT_ID,
+                    callback: window.handleCredentialResponse
+                });
+                google.accounts.id.renderButton(
+                    document.getElementById('auth-signin'),
+                    { theme: 'filled_blue', size: 'large', text: 'signin_with', shape: 'pill' }
+                );
+                // Muestra el "One Tap" si el usuario ya tiene sesión de Google.
+                google.accounts.id.prompt();
+            }
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', renderSignIn);
+            } else {
+                renderSignIn();
+            }
+        })();
+        </script>
+
         <script type='text/javascript' src='https://cdn.jsdelivr.net/gh/datosgobar/series-tiempo-ar-explorer@ts_components_2.2.1/dist/js/components.js'></script>
         <script src="https://code.jquery.com/jquery-3.3.1.slim.min.js" integrity="sha384-q8i/X+965DzO0rT7abK41JStQIAqVgRVzpbzo5smXKp4YfRvH+8abtTE1Pi6jizo" crossorigin="anonymous"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/popper.js/1.14.7/umd/popper.min.js" integrity="sha384-UO2eT0CpHqdSJQ6hJty5KVphtPhzWj9WO1clHTMGa3JDZwrnQq4sF86dIHNDz0W1" crossorigin="anonymous"></script>
